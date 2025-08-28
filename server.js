@@ -468,6 +468,86 @@ io.on("connection", (socket) => {
     socket.to(roomKey).emit("typing", { user: me, isTyping: !!isTyping, roomKey });
   });
 
+  // --- 1:1 Call signaling (WebRTC) ---
+  // Caller -> Server: request call with target username
+  socket.on("call:request", ({ target }) => {
+    const from = socket.data?.username;
+    const targetName = (target || "").trim();
+    if (!from || !targetName) return;
+    const targetId = idByName.get(targetName);
+    if (!targetId) {
+      return socket.emit("call:unavailable", { to: targetName });
+    }
+    io.to(targetId).emit("call:incoming", { from });
+  });
+
+  // Callee -> Server: accept or reject
+  socket.on("call:accept", ({ from }) => {
+    const toName = (from || "").trim();
+    const callee = socket.data?.username;
+    if (!toName || !callee) return;
+    const toId = idByName.get(toName);
+    if (!toId) return;
+    io.to(toId).emit("call:accepted", { by: callee });
+  });
+
+  socket.on("call:reject", ({ from, reason }) => {
+    const toName = (from || "").trim();
+    const callee = socket.data?.username;
+    if (!toName || !callee) return;
+    const toId = idByName.get(toName);
+    if (!toId) return;
+    io.to(toId).emit("call:rejected", { by: callee, reason: reason || "rejected" });
+  });
+
+  // Either side -> Server: cancel ringing before accepted
+  socket.on("call:cancel", ({ target }) => {
+    const from = socket.data?.username;
+    const targetName = (target || "").trim();
+    if (!from || !targetName) return;
+    const toId = idByName.get(targetName);
+    if (!toId) return;
+    io.to(toId).emit("call:canceled", { by: from });
+  });
+
+  // Signaling exchange
+  socket.on("call:offer", ({ target, sdp }) => {
+    const from = socket.data?.username;
+    const targetName = (target || "").trim();
+    if (!from || !targetName || !sdp) return;
+    const toId = idByName.get(targetName);
+    if (!toId) return;
+    io.to(toId).emit("call:offer", { from, sdp });
+  });
+
+  socket.on("call:answer", ({ target, sdp }) => {
+    const from = socket.data?.username;
+    const targetName = (target || "").trim();
+    if (!from || !targetName || !sdp) return;
+    const toId = idByName.get(targetName);
+    if (!toId) return;
+    io.to(toId).emit("call:answer", { from, sdp });
+  });
+
+  socket.on("call:ice", ({ target, candidate }) => {
+    const from = socket.data?.username;
+    const targetName = (target || "").trim();
+    if (!from || !targetName || !candidate) return;
+    const toId = idByName.get(targetName);
+    if (!toId) return;
+    io.to(toId).emit("call:ice", { from, candidate });
+  });
+
+  // End an ongoing call
+  socket.on("call:end", ({ target }) => {
+    const from = socket.data?.username;
+    const targetName = (target || "").trim();
+    if (!from || !targetName) return;
+    const toId = idByName.get(targetName);
+    if (!toId) return;
+    io.to(toId).emit("call:ended", { by: from });
+  });
+
   // Disconnect cleanup
   socket.on("disconnect", () => {
     const me = usersById.get(socket.id)?.name;

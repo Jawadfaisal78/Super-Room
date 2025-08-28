@@ -50,7 +50,10 @@
         <span id="roomBadge" class="badge">Group</span>
         <h3 id="roomTitle">Group</h3>
       </div>
-      <button id="menuBtn" class="icon-btn" title="Menu" data-badge="">⋯</button>
+      <div class="topbar-actions">
+        <button id="callBtn" class="icon-btn" title="Start call">📞</button>
+        <button id="menuBtn" class="icon-btn" title="Menu" data-badge="">⋯</button>
+      </div>
     </header>
 
     <main id="messages"></main>
@@ -82,6 +85,29 @@
     <!-- Small toast for notifications -->
     <div id="toast" class="toast hidden"></div>
   </div>
+
+  <!-- Call overlay -->
+  <div id="callOverlay" class="hidden">
+    <div class="call-card">
+      <div class="call-state" id="callState">Calling…</div>
+      <div class="call-peer" id="callPeer"></div>
+      <div class="video-stage">
+        <video id="remoteVideo" autoplay playsinline></video>
+        <video id="localVideo" autoplay playsinline muted></video>
+      </div>
+      <div class="call-controls">
+        <button id="acceptCallBtn" class="call-ctrl accept">✅</button>
+        <button id="rejectCallBtn" class="call-ctrl reject">✖</button>
+        <button id="toggleMicBtn" class="call-ctrl">🎙️</button>
+        <button id="toggleCamBtn" class="call-ctrl">📷</button>
+        <button id="endCallBtn" class="call-ctrl end">⛔</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sounds -->
+  <audio id="ringtone" src="/sounds/sound.mp3" preload="auto" loop></audio>
+  <audio id="ringback" src="/sounds/sound.mp3" preload="auto" loop></audio>
 
   <!-- Account page -->
   <div id="account" class="hidden">

@@ -38,6 +38,21 @@ const msgInput   = document.getElementById("msgInput");
 const sendBtn    = document.getElementById("sendBtn");
 const voiceBtn   = document.getElementById("voiceBtn");
 
+// Call UI elements
+const callBtn = document.getElementById("callBtn");
+const callOverlay = document.getElementById("callOverlay");
+const callStateEl = document.getElementById("callState");
+const callPeerEl = document.getElementById("callPeer");
+const remoteVideo = document.getElementById("remoteVideo");
+const localVideo = document.getElementById("localVideo");
+const acceptCallBtn = document.getElementById("acceptCallBtn");
+const rejectCallBtn = document.getElementById("rejectCallBtn");
+const endCallBtn = document.getElementById("endCallBtn");
+const toggleMicBtn = document.getElementById("toggleMicBtn");
+const toggleCamBtn = document.getElementById("toggleCamBtn");
+const ringtoneEl = document.getElementById("ringtone");
+const ringbackEl = document.getElementById("ringback");
+
 // Voice recording state
 let mediaRecorder = null;
 let audioChunks = [];
@@ -68,6 +83,14 @@ let isTyping = false;
 let unreadMap = {}; // { username: countOfMessages } (we use keys length for distinct users)
 let hasNewMessages = false;
 
+// Call state
+let currentCallPeer = null; // username
+let pc = null; // RTCPeerConnection
+let localStream = null;
+let isCaller = false;
+let micEnabled = true;
+let camEnabled = true;
+
 // --- UI helpers ---
 function show(view) {
   // Hide all views
@@ -90,6 +113,14 @@ function show(view) {
 function setRoomUI({ label, isPrivate }) {
   roomTitle.textContent = isPrivate ? `Private: ${label}` : "Group";
   roomBadge.textContent = isPrivate ? "Private" : "Group";
+}
+function isInPrivateRoom() {
+  return currentRoomKey !== "group";
+}
+function getPrivatePeerName() {
+  if (!isInPrivateRoom()) return null;
+  const [u1, u2] = currentRoomKey.split("::");
+  return myName === u1 ? u2 : u1;
 }
 function renderHistory(items) {
   messagesEl.innerHTML = "";
@@ -174,6 +205,24 @@ function toast(msg) {
   clearTimeout(toastEl._t);
   toastEl._t = setTimeout(() => toastEl.classList.add("hidden"), 1800);
 }
+function setCallState(text) {
+  if (callStateEl) callStateEl.textContent = text || "";
+}
+function openCallOverlay(peer, stateText) {
+  currentCallPeer = peer;
+  callPeerEl.textContent = peer || "";
+  setCallState(stateText || "");
+  callOverlay.classList.remove("hidden");
+}
+function closeCallOverlay() {
+  callOverlay.classList.add("hidden");
+  callPeerEl.textContent = "";
+  setCallState("");
+}
+function playRingtone() { try { ringtoneEl?.play(); } catch(_){} }
+function stopRingtone() { try { ringtoneEl?.pause(); ringtoneEl.currentTime = 0; } catch(_){} }
+function playRingback() { try { ringbackEl?.play(); } catch(_){} }
+function stopRingback() { try { ringbackEl?.pause(); ringbackEl.currentTime = 0; } catch(_){} }
 function privateRoomOf(a, b) {
   return [a, b].sort().join("::");
 }
@@ -232,6 +281,86 @@ async function login(username, password) {
   }
 }
 
+// --- WebRTC helpers ---
+async function getMediaStream() {
+  if (localStream) return localStream;
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
+      video: { width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    localVideo.srcObject = localStream;
+    return localStream;
+  } catch (e) {
+    console.error("getUserMedia failed", e);
+    toast("Microphone/camera not available");
+    throw e;
+  }
+}
+
+async function setupPeerConnection(asCaller) {
+  isCaller = !!asCaller;
+  if (pc) try { pc.close(); } catch(_){}
+  pc = new RTCPeerConnection({
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:global.stun.twilio.com:3478?transport=udp" }
+    ]
+  });
+
+  pc.onicecandidate = (event) => {
+    if (event.candidate && currentCallPeer) {
+      socket.emit("call:ice", { target: currentCallPeer, candidate: event.candidate });
+    }
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') setCallState('Connected');
+    if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') endCallCleanup();
+  };
+  pc.ontrack = (event) => {
+    remoteVideo.srcObject = event.streams[0];
+  };
+
+  const stream = await getMediaStream();
+  stream.getTracks().forEach(track => pc.addTrack(track, stream));
+}
+
+async function createAndSendOffer() {
+  if (!pc) await setupPeerConnection(true);
+  const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+  await pc.setLocalDescription(offer);
+  socket.emit("call:offer", { target: currentCallPeer, sdp: pc.localDescription });
+}
+
+function startOutgoingCall(peer) {
+  currentCallPeer = peer;
+  openCallOverlay(peer, "Calling…");
+  acceptCallBtn.style.display = "none";
+  rejectCallBtn.style.display = "inline-block";
+  endCallBtn.style.display = "inline-block";
+  playRingback();
+  socket.emit("call:request", { target: peer });
+}
+
+function endCallCleanup() {
+  stopRingtone();
+  stopRingback();
+  if (pc) {
+    try { pc.ontrack = null; pc.onicecandidate = null; pc.close(); } catch(_){}
+  }
+  pc = null;
+  if (localStream) {
+    try { localStream.getTracks().forEach(t => t.stop()); } catch(_){}
+  }
+  localStream = null;
+  remoteVideo.srcObject = null;
+  localVideo.srcObject = null;
+  closeCallOverlay();
+  currentCallPeer = null;
+  isCaller = false;
+  micEnabled = true;
+  camEnabled = true;
+}
 async function signup(username, password, confirmPassword) {
   try {
     // Clear previous errors
@@ -641,7 +770,10 @@ socket.on("usersList", (users) => {
         <span class="pill">Online</span>
         <span ${nameStyle}>${escapeHtml(u)}</span>
       </div>
-      ${unreadBadge}
+      <div class="item-right">
+        <button class="mini-call" title="Call ${escapeHtml(u)}">📞</button>
+        ${unreadBadge}
+      </div>
     `;
     item.addEventListener("click", () => {
       socket.emit("openPrivate", u);
@@ -653,6 +785,13 @@ socket.on("usersList", (users) => {
         updateUnreadBadge();
       }
     });
+    const miniCallBtn = item.querySelector('.mini-call');
+    miniCallBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      socket.emit("openPrivate", u);
+      toggleMenu(false);
+      startOutgoingCall(u);
+    });
     chatList.appendChild(item);
   });
 });
@@ -660,6 +799,84 @@ socket.on("usersList", (users) => {
 // Incoming private ping (optional)
 socket.on("privatePing", ({ from }) => {
   if (from) toast(`Private chat with ${from} is open`);
+});
+
+// --- Call signaling handlers ---
+socket.on("call:incoming", ({ from }) => {
+  // Show incoming overlay
+  if (currentCallPeer) {
+    // Busy: auto-reject
+    socket.emit("call:reject", { from, reason: "busy" });
+    return;
+  }
+  currentCallPeer = from;
+  openCallOverlay(from, "Incoming call…");
+  acceptCallBtn.style.display = "inline-block";
+  rejectCallBtn.style.display = "inline-block";
+  endCallBtn.style.display = "none";
+  playRingtone();
+});
+
+socket.on("call:canceled", ({ by }) => {
+  if (by !== currentCallPeer) return;
+  stopRingtone();
+  endCallCleanup();
+});
+
+socket.on("call:accepted", async ({ by }) => {
+  if (by !== currentCallPeer) return;
+  stopRingback();
+  setCallState("Connecting…");
+  await createAndSendOffer();
+  if (acceptCallBtn) acceptCallBtn.style.display = "none";
+  if (rejectCallBtn) rejectCallBtn.style.display = "inline-block";
+  if (endCallBtn) endCallBtn.style.display = "inline-block";
+});
+
+socket.on("call:rejected", ({ by, reason }) => {
+  if (by !== currentCallPeer) return;
+  stopRingback();
+  toast(`Call rejected by ${by}${reason ? ` (${reason})` : ''}`);
+  endCallCleanup();
+});
+
+socket.on("call:unavailable", ({ to }) => {
+  if (to !== currentCallPeer) return;
+  stopRingback();
+  toast(`${to} is unavailable`);
+  endCallCleanup();
+});
+
+socket.on("call:offer", async ({ from, sdp }) => {
+  if (from !== currentCallPeer) return;
+  if (!pc) await setupPeerConnection(false);
+  await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  socket.emit("call:answer", { target: currentCallPeer, sdp: pc.localDescription });
+});
+
+socket.on("call:answer", async ({ from, sdp }) => {
+  if (from !== currentCallPeer) return;
+  if (!pc) return;
+  await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+  setCallState("Connected");
+  if (acceptCallBtn) acceptCallBtn.style.display = "none";
+  if (rejectCallBtn) rejectCallBtn.style.display = "inline-block";
+  if (endCallBtn) endCallBtn.style.display = "inline-block";
+});
+
+socket.on("call:ice", async ({ from, candidate }) => {
+  if (from !== currentCallPeer) return;
+  try {
+    if (pc) await pc.addIceCandidate(candidate);
+  } catch (e) { console.warn("ICE add failed", e); }
+});
+
+socket.on("call:ended", ({ by }) => {
+  if (by !== currentCallPeer) return;
+  toast(`Call ended by ${by}`);
+  endCallCleanup();
 });
 
 // --- Unread + notifications ---
@@ -858,4 +1075,51 @@ menuBtn.addEventListener("click", () => toggleMenu());
 menuClose.addEventListener("click", () => toggleMenu(false));
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") toggleMenu(false);
+});
+
+// --- Call UI interactions ---
+if (callBtn) {
+  callBtn.addEventListener("click", async () => {
+    const peer = getPrivatePeerName();
+    if (!peer) {
+      toast("Open a private chat to start a call");
+      return;
+    }
+    startOutgoingCall(peer);
+  });
+}
+
+acceptCallBtn?.addEventListener("click", async () => {
+  if (!currentCallPeer) return;
+  socket.emit("call:accept", { from: currentCallPeer });
+  await setupPeerConnection(false);
+  stopRingtone();
+  setCallState("Connecting…");
+});
+
+rejectCallBtn?.addEventListener("click", () => {
+  if (!currentCallPeer) return;
+  if (isCaller) {
+    socket.emit("call:cancel", { target: currentCallPeer });
+  } else {
+    socket.emit("call:reject", { from: currentCallPeer, reason: "rejected" });
+  }
+  endCallCleanup();
+});
+
+endCallBtn?.addEventListener("click", () => {
+  if (currentCallPeer) socket.emit("call:end", { target: currentCallPeer });
+  endCallCleanup();
+});
+
+toggleMicBtn?.addEventListener("click", () => {
+  micEnabled = !micEnabled;
+  if (localStream) localStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
+  toggleMicBtn.textContent = micEnabled ? "🎙️" : "🔇";
+});
+
+toggleCamBtn?.addEventListener("click", () => {
+  camEnabled = !camEnabled;
+  if (localStream) localStream.getVideoTracks().forEach(t => t.enabled = camEnabled);
+  toggleCamBtn.textContent = camEnabled ? "📷" : "🚫";
 });
